@@ -312,7 +312,7 @@ tbody tr:last-child td{border-bottom:none;}
   <section class="kpis" id="kpis"></section>
 
   <section class="card">
-    <header><h2>Revenue by hour</h2><span class="meta" id="chartMeta">local time</span></header>
+    <header><h2>Revenue by hour</h2><span class="meta" id="chartMeta">Eastern</span></header>
     <div class="chartwrap"><svg id="chart" role="img" aria-label="Revenue by hour, stacked by platform"></svg></div>
     <div class="legend" id="legend"></div>
   </section>
@@ -375,26 +375,76 @@ tbody tr:last-child td{border-bottom:none;}
   function shortName(n){ return String(n||"").replace(/^ID\d+\s*[-–]\s*/,"").replace(/\s*[-–]\s*\[[^\]]*\]\s*$/,"").trim()||"Unnamed"; }
 
   /* ---------- time window ---------- */
+  /* ---------- the business day is Eastern, wherever you open this --------
+   * Retreaver, Ringba and TrackDrive all run on Eastern, and that is the day
+   * we invoice and reconcile against. The board used to take the browser's
+   * day instead, which is invisible from the US and badly wrong from
+   * anywhere else: opened from UTC+5 the two are ten hours apart, so "today"
+   * began at 2pm Eastern the PREVIOUS day. The totals (built from the
+   * Reports API, which works in calendar dates) and the hourly curve (built
+   * from call timestamps) then described different days on the same screen.
+   * ---------------------------------------------------------------------- */
+  var BIZ_TZ = "America/New_York";
+  var BIZ_FMT = new Intl.DateTimeFormat("en-US", {
+    timeZone: BIZ_TZ, hour12: false,
+    year: "numeric", month: "2-digit", day: "2-digit",
+    hour: "2-digit", minute: "2-digit", second: "2-digit"
+  });
+  function bizParts(d){
+    var o = {};
+    BIZ_FMT.formatToParts(d).forEach(function(p){ if(p.type!=="literal") o[p.type] = +p.value; });
+    if(o.hour === 24) o.hour = 0;           // some engines render midnight as 24
+    return o;
+  }
+  /* Minutes to ADD to a UTC instant to read it as Eastern wall-clock time. */
+  function bizOffset(d){
+    var p = bizParts(d);
+    /* Rounded: the Eastern parts are whole seconds while d carries
+       milliseconds, which otherwise leaks a fraction into tzOffset. */
+    return Math.round((Date.UTC(p.year, p.month-1, p.day, p.hour, p.minute, p.second) - d.getTime())/60000);
+  }
+  /* The instant at which a given Eastern wall-clock time occurs. Resolved
+     twice so the hours either side of a DST change land on the right day. */
+  function bizInstant(y, mIdx, day, h){
+    var wall = Date.UTC(y, mIdx, day, h||0);
+    var guess = new Date(wall - bizOffset(new Date(wall))*60000);
+    return new Date(wall - bizOffset(guess)*60000);
+  }
+  function bizNow(){ return bizParts(new Date()); }
+  function bizDayStart(offsetDays){
+    var p = bizNow();
+    return bizInstant(p.year, p.month-1, p.day + (offsetDays||0), 0);
+  }
+  function bizMonthStart(offsetMonths){
+    var p = bizNow();
+    return bizInstant(p.year, p.month-1 + (offsetMonths||0), 1, 0);
+  }
+  /* Same sign convention as Date#getTimezoneOffset: minutes to SUBTRACT. */
+  function bizTzOffsetMinutes(){ return -bizOffset(new Date()); }
+  function bizTime(d, opts){
+    var o = {timeZone: BIZ_TZ};
+    for(var k in opts) o[k] = opts[k];
+    return d.toLocaleTimeString(undefined, o);
+  }
+  function bizDate(d, opts){
+    var o = {timeZone: BIZ_TZ};
+    for(var k in opts) o[k] = opts[k];
+    return d.toLocaleDateString(undefined, o);
+  }
+
   function windowParams(){
-    var now = new Date();
-    var dayStart = new Date(now.getFullYear(), now.getMonth(), now.getDate());
     var p = new URLSearchParams();
-    p.set("start", dayStart.toISOString());
-    p.set("end", new Date(dayStart.getTime()+86400000).toISOString());
-    p.set("prevStart", new Date(dayStart.getTime()-86400000).toISOString());
-    p.set("weekStart", new Date(dayStart.getTime()-7*86400000).toISOString());
-    p.set("monthStart", new Date(now.getFullYear(), now.getMonth(), 1).toISOString());
-    p.set("prevMonthStart", new Date(now.getFullYear(), now.getMonth()-1, 1).toISOString());
-    p.set("tzOffset", String(now.getTimezoneOffset()));
+    p.set("start", bizDayStart(0).toISOString());
+    p.set("end", bizDayStart(1).toISOString());
+    p.set("prevStart", bizDayStart(-1).toISOString());
+    p.set("weekStart", bizDayStart(-7).toISOString());
+    p.set("monthStart", bizMonthStart(0).toISOString());
+    p.set("prevMonthStart", bizMonthStart(-1).toISOString());
+    p.set("tzOffset", String(bizTzOffsetMinutes()));
     return p;
   }
   function monthBounds(){
-    var n = new Date();
-    return {
-      start: new Date(n.getFullYear(), n.getMonth(), 1),
-      end:   new Date(n.getFullYear(), n.getMonth()+1, 1),
-      prev:  new Date(n.getFullYear(), n.getMonth()-1, 1)
-    };
+    return { start: bizMonthStart(0), end: bizMonthStart(1), prev: bizMonthStart(-1) };
   }
   function monthFrac(){
     var b = monthBounds();
@@ -402,7 +452,7 @@ tbody tr:last-child td{border-bottom:none;}
   }
   function stampDay(){
     document.getElementById("day").textContent =
-      new Date().toLocaleDateString(undefined,{weekday:"short",month:"short",day:"numeric"});
+      bizDate(new Date(),{weekday:"short",month:"short",day:"numeric"});
   }
   stampDay();
 
@@ -446,7 +496,7 @@ tbody tr:last-child td{border-bottom:none;}
   }
 
   function yesterdayFigures(){
-    var now = new Date(), curH = now.getHours(), frac = now.getMinutes()/60;
+    var bp = bizNow(), curH = bp.hour, frac = bp.minute/60;
     var full=0, toNow=0, have=false;
     SERIES.forEach(function(s){
       if(!isPrimary(s.k)) return;
@@ -604,9 +654,9 @@ tbody tr:last-child td{border-bottom:none;}
     var st = document.getElementById("stamp");
     if(S.offlineAt){
       st.innerHTML = "<b>Offline.</b> Showing the last numbers this phone downloaded, at "+
-        esc(new Date(S.offlineAt).toLocaleString())+".";
+        esc(new Date(S.offlineAt).toLocaleString(undefined,{timeZone:BIZ_TZ}))+" Eastern.";
     } else if(S.snap){
-      st.textContent = "Updated "+new Date(S.snap.generatedAt).toLocaleTimeString()+
+      st.textContent = "Updated "+bizTime(new Date(S.snap.generatedAt),{})+" ET"+
         " · refreshes every 60 seconds while open.";
     } else { st.textContent = ""; }
   }
@@ -714,9 +764,9 @@ tbody tr:last-child td{border-bottom:none;}
     var t = combined();
     var mtd = combined("mtd"), lm = combined("lastMonth");
     var b = monthBounds();
-    var monthLabel = b.start.toLocaleDateString(undefined,{month:"long"});
-    var pMonthLabel = b.prev.toLocaleDateString(undefined,{month:"long"});
-    var closeLabel = new Date(b.end.getTime()-86400000).toLocaleDateString(undefined,{month:"short",day:"numeric"});
+    var monthLabel = bizDate(b.start,{month:"long"});
+    var pMonthLabel = bizDate(b.prev,{month:"long"});
+    var closeLabel = bizDate(new Date(b.end.getTime()-86400000),{month:"short",day:"numeric"});
     var proj = mtd.any ? mtd.revenue/monthFrac() : null;
 
     var s2 = S.loading ? "loading…" : (pMonthLabel+" not available");
@@ -739,7 +789,7 @@ tbody tr:last-child td{border-bottom:none;}
     var tCalls   = t.calls   - (book ? book.calls   : 0);
     var tMargin  = tRevenue > 0 ? tProfit/tRevenue : null;
 
-    var minsIn = Math.max(1,(Date.now()-new Date(new Date().setHours(0,0,0,0)))/60000);
+    var minsIn = Math.max(1,(Date.now()-bizDayStart(0).getTime())/60000);
     var perHour = tRevenue/(minsIn/60);
     var ret = src("retreaver");
     var q = ret && ret.quality;
@@ -858,7 +908,7 @@ tbody tr:last-child td{border-bottom:none;}
       var kind = dead?"crit":(long&&rev===0)?"warn":rev>0?"good":"idle";
       var label = dead?(c.status==="no-target"?"no buyer":c.status)
                 : kind==="warn"?"long, $0" : kind==="good"?"paid" : (c.friendly||c.status||"—");
-      h += '<tr><td>'+esc(isNaN(d)?"—":d.toLocaleTimeString(undefined,{hour:"2-digit",minute:"2-digit"}))+'</td>'+
+      h += '<tr><td>'+esc(isNaN(d)?"—":bizTime(d,{hour:"2-digit",minute:"2-digit"}))+'</td>'+
            '<td><span class="txt">'+esc(shortName(c.publisher))+'</span>'+
              '<div class="sub"><span class="txt">'+esc(shortName(c.campaign))+'</span></div></td>'+
            '<td><span class="pill" data-k="'+kind+'"><span class="d"></span>'+esc(label)+'</span>'+
@@ -922,7 +972,7 @@ tbody tr:last-child td{border-bottom:none;}
       g+='<text x="'+(x(hh)+bw/2).toFixed(1)+'" y="'+(H-5)+'" text-anchor="middle" fill="var(--ink-3)" font-family="IBM Plex Mono, monospace" font-size="9">'+
          (hh===0?"12a":hh<12?hh+"a":hh===12?"12p":(hh-12)+"p")+'</text>';
     }
-    var nowH=new Date().getHours();
+    var nowH=bizNow().hour;
     g+='<line x1="'+(x(nowH)+bw/2).toFixed(1)+'" x2="'+(x(nowH)+bw/2).toFixed(1)+'" y1="'+padT+'" y2="'+(padT+ih)+
        '" stroke="var(--accent)" stroke-width="1" stroke-dasharray="2 3" opacity=".5"/>';
 
